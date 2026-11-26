@@ -75,6 +75,17 @@
     .hero-actions .links-jump:hover { background: #eee0d5; }
     .quick-links { padding-block: clamp(47px, 7vw, 92px); border-top: 1px solid var(--rule); scroll-margin-top: 92px; }
     .quick-links .section-heading { font-size: clamp(2.55rem, 6vw, 5rem); }
+    .telegram-feed { padding-block: clamp(47px, 7vw, 92px); border-top: 1px solid var(--rule); }
+    .feed-status { margin-top: 14px; color: var(--muted); }
+    .feed-subtitle { margin-top: 14px; color: var(--muted); }
+    .feed-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    .feed-controls button:disabled { opacity: .5; cursor: default; }
+    .feed-posts { display: grid; grid-auto-flow: column; grid-auto-columns: 100%; gap: 12px; align-items: start; max-width: 760px; margin-top: 12px; overflow-x: auto; scroll-snap-type: x mandatory; }
+    .feed-posts:empty { display: none; }
+    .feed-post { min-width: 0; padding: clamp(14px, 3vw, 26px); border: 1px solid #cbaea5; scroll-snap-align: start; }
+    .feed-post time { display: block; margin-bottom: 8px; color: var(--muted); font-size: .875rem; }
+    .feed-post p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .feed-post img { width: 100%; margin-top: 12px; }
     .link-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(12px, 2vw, 25px); margin-top: clamp(25px, 4.5vw, 48px); }
     .link-card { display: flex; flex-direction: column; align-items: start; gap: 15px; padding: clamp(14px, 2.3vw, 28px); border: 1px solid #cbaea5; }
     .link-card h3, .support-card h3 { color: var(--maroon); font: 700 clamp(1.55rem, 3vw, 2.35rem)/1.1 var(--serif); letter-spacing: -.035em; }
@@ -414,6 +425,19 @@
             <p class="wallet-status" id="wallet-status" role="status"></p>
           </div>
         </article>
+      </div>
+    </section>
+
+    <section class="telegram-feed" aria-labelledby="feed-title">
+      <div class="wrap">
+        <h2 class="section-heading" id="feed-title">Посты прямо в из ТГ прямо в Субботник WEB</h2>
+        <p class="feed-subtitle">Наслаждайся на паре, пока препод че то пиздит.</p>
+        <p class="feed-status" id="feed-status" role="status">Здесь появятся посты после подключения бота.</p>
+        <div class="feed-controls" id="feed-controls" hidden>
+          <button class="btn" id="feed-prev" type="button" aria-controls="feed-posts">Назад</button>
+          <button class="btn" id="feed-next" type="button" aria-controls="feed-posts">Далее</button>
+        </div>
+        <div class="feed-posts" id="feed-posts" role="region" aria-label="Лента постов Telegram" tabindex="0"></div>
       </div>
     </section>
 
@@ -757,6 +781,93 @@
       const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
       let active = 0;
       let scrollFrame = 0;
+
+      const feedPosts = byId('feed-posts');
+      const feedStatus = byId('feed-status');
+      const feedControls = byId('feed-controls');
+      const feedPrev = byId('feed-prev');
+      const feedNext = byId('feed-next');
+      const feedDateFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow' });
+      const feedBase = new URL('./', location.href);
+      const feedMediaPath = new URL('post-media/', feedBase).pathname;
+      let feedVersion;
+      let feedLoading = false;
+
+      function updateFeedControls() {
+        feedControls.hidden = feedPosts.childElementCount < 2;
+        feedPrev.disabled = feedPosts.scrollLeft <= 1;
+        feedNext.disabled = feedPosts.scrollLeft >= feedPosts.scrollWidth - feedPosts.clientWidth - 1;
+      }
+
+      function moveFeed(direction) {
+        const [first, second] = feedPosts.children;
+        if (!second) return;
+        const step = second.getBoundingClientRect().left - first.getBoundingClientRect().left;
+        feedPosts.scrollBy({ left: step * direction, behavior: motion.matches ? 'instant' : 'smooth' });
+      }
+
+      feedPrev.addEventListener('click', () => moveFeed(-1));
+      feedNext.addEventListener('click', () => moveFeed(1));
+      feedPosts.addEventListener('scroll', updateFeedControls, { passive: true });
+      window.addEventListener('resize', updateFeedControls);
+
+      async function refreshFeed() {
+        if (feedLoading || document.hidden) return;
+        feedLoading = true;
+        try {
+          const response = await fetch(new URL('posts.json', feedBase), { cache: 'no-cache' });
+          if (response.status === 404) return;
+          if (!response.ok) throw Error('Feed request failed');
+          const payload = await response.text();
+          if (payload === feedVersion) return;
+          const { posts } = JSON.parse(payload);
+          if (!Array.isArray(posts)) throw Error('Invalid feed');
+          const cards = [];
+          for (const post of posts.slice(0, 30)) {
+            if (!post || typeof post.date !== 'string') continue;
+            const date = new Date(post.date);
+            if (!Number.isFinite(date.valueOf())) continue;
+            const card = document.createElement('article');
+            card.className = 'feed-post';
+            const time = document.createElement('time');
+            time.dateTime = date.toISOString();
+            time.textContent = feedDateFormat.format(date);
+            card.append(time);
+            if (typeof post.text === 'string' && post.text.trim()) {
+              const paragraph = document.createElement('p');
+              paragraph.textContent = post.text;
+              card.append(paragraph);
+            }
+            for (const path of Array.isArray(post.images) ? post.images.slice(0, 10) : []) {
+              if (typeof path !== 'string' || !/^post-media\/[\w-]+\.(?:jpg|jpeg|png|webp)$/i.test(path)) continue;
+              const url = new URL(path, feedBase);
+              if (url.origin !== feedBase.origin || !url.pathname.startsWith(feedMediaPath)) continue;
+              const image = document.createElement('img');
+              image.src = url.href;
+              image.alt = 'Фото из публикации';
+              image.loading = 'lazy';
+              card.append(image);
+            }
+            if (card.childElementCount > 1) cards.push(card);
+          }
+          feedPosts.replaceChildren(...cards);
+          updateFeedControls();
+          feedStatus.hidden = cards.length > 0;
+          feedStatus.textContent = 'Публикаций пока нет.';
+          feedVersion = payload;
+          queueScrollUpdate();
+        } catch {
+          if (!feedPosts.childElementCount) feedStatus.textContent = 'Лента временно недоступна.';
+        } finally {
+          feedLoading = false;
+        }
+      }
+
+      if (location.protocol === 'https:' || location.protocol === 'http:') {
+        refreshFeed();
+        window.setInterval(refreshFeed, 30_000);
+        document.addEventListener('visibilitychange', refreshFeed);
+      }
 
       function updateScroll() {
         scrollFrame = 0;
